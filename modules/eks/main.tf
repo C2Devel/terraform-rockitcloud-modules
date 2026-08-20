@@ -11,7 +11,7 @@ resource "aws_eks_cluster" "this" {
   }
 
   dynamic "legacy_cluster_params" {
-    for_each = var.legacy_cluster_params == null ? [] : [var.legacy_cluster_params]
+    for_each = local.legacy_cluster_params == null ? [] : [local.legacy_cluster_params]
 
     content {
       dynamic "cluster_autoscaler_config" {
@@ -151,6 +151,11 @@ resource "aws_eks_cluster" "this" {
     precondition {
       condition     = local.create_security_group || local.provided_cluster_security_group_id != ""
       error_message = "security_group_id is required when create_security_group is false."
+    }
+
+    precondition {
+      condition     = length(local.endpoint_public_access_cidrs) > 0
+      error_message = "Set endpoint_public_access_cidrs (or cluster_endpoint_public_access_cidrs) to at least one CIDR. An empty list leaves the Kubernetes API unreachable."
     }
 
     precondition {

@@ -7,6 +7,9 @@
 ## Использование
 ```hcl
 module "eks" {
-  source = "git::https://github.com/C2Devel/terraform-rockitcloud-modules.git//modules/eks?ref=v1.0.0"
+  source = "git::https://github.com/C2Devel/terraform-rockitcloud-modules.git//modules/eks?ref=develop"
 }
+```
+
+Version tags are not published yet. Pin `ref` to `develop` or to a specific commit until a tagged release exists.
 

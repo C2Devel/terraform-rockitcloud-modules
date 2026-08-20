@@ -534,3 +534,127 @@ run "security_group_outputs_are_unambiguous" {
     error_message = "Security group outputs must distinguish module, attached, and K2 primary security groups."
   }
 }
+
+run "multiple_api_cidrs_create_separate_rules" {
+  command = plan
+
+  variables {
+    endpoint_public_access_cidrs = ["172.31.0.0/16", "203.0.113.10/32"]
+    eks_managed_node_groups      = {}
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group_rule.cluster_api) == 2 &&
+      aws_security_group_rule.cluster_api["172.31.0.0/16"].cidr_blocks == tolist(["172.31.0.0/16"]) &&
+      aws_security_group_rule.cluster_api["203.0.113.10/32"].cidr_blocks == tolist(["203.0.113.10/32"])
+    )
+    error_message = "Each public API CIDR must become its own security group rule."
+  }
+}
+
+run "empty_api_cidrs_are_rejected" {
+  command = plan
+
+  variables {
+    endpoint_public_access_cidrs = []
+    eks_managed_node_groups      = {}
+  }
+
+  expect_failures = [
+    var.endpoint_public_access_cidrs,
+  ]
+}
+
+run "missing_api_cidrs_are_rejected" {
+  command = plan
+
+  variables {
+    endpoint_public_access_cidrs         = null
+    cluster_endpoint_public_access_cidrs = null
+    eks_managed_node_groups              = {}
+  }
+
+  expect_failures = [
+    aws_eks_cluster.this,
+  ]
+}
+
+run "disabled_ingress_block_is_omitted" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      ingress_config = {
+        ingress_required = false
+        instance_type    = "c5.large"
+        volume_size      = 32
+        volume_type      = "gp2"
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_eks_cluster.this[0].legacy_cluster_params[0].ingress_config) == 0
+    error_message = "ingress_required = false must omit ingress_config from the provider payload."
+  }
+}
+
+run "existing_security_groups_are_reused" {
+  command = plan
+
+  variables {
+    vpc_id                       = null
+    create_security_group        = false
+    security_group_id            = "sg-existing-cluster"
+    create_node_security_group   = false
+    node_security_group_id       = "sg-existing-node"
+    endpoint_public_access_cidrs = ["203.0.113.10/32"]
+    eks_managed_node_groups      = {}
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group.cluster) == 0 &&
+      length(aws_security_group.node) == 0 &&
+      contains(aws_eks_cluster.this[0].vpc_config[0].security_group_ids, "sg-existing-cluster") &&
+      contains(aws_eks_cluster.this[0].vpc_config[0].security_group_ids, "sg-existing-node") &&
+      aws_security_group_rule.cluster_api["203.0.113.10/32"].security_group_id == "sg-existing-cluster"
+    )
+    error_message = "Existing cluster and node security groups must be attached without creating new groups."
+  }
+}
+
+run "node_group_remote_access_source_sgs" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      general = {
+        instance_types = ["c5.large"]
+        min_size       = 1
+        max_size       = 2
+        desired_size   = 1
+        remote_access = {
+          ec2_ssh_key               = "worker-key"
+          source_security_group_ids = ["sg-bastion"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_eks_node_group.this["general"].remote_access[0].ec2_ssh_key == "worker-key" &&
+      aws_eks_node_group.this["general"].remote_access[0].source_security_group_ids == toset(["sg-bastion"])
+    )
+    error_message = "Node group remote_access must pass the key pair name and source security group IDs to the provider."
+  }
+}

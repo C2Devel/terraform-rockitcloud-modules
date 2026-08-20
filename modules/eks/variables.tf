@@ -125,7 +125,7 @@ variable "cluster_tags" {
 }
 
 variable "create_security_group" {
-  description = "Whether to create a security group for the cluster."
+  description = "Whether to create a security group for the cluster. Set false and pass security_group_id to reuse an existing group; additional rules can still be attached through security_group_additional_rules."
   type        = bool
   default     = null
 }
@@ -137,7 +137,7 @@ variable "create_cluster_security_group" {
 }
 
 variable "security_group_id" {
-  description = "Existing security group ID to attach when create_security_group is false."
+  description = "Existing security group ID to attach when create_security_group is false. Required unless the module creates the cluster SG."
   type        = string
   default     = null
 }
@@ -208,15 +208,25 @@ variable "cluster_api_port" {
 }
 
 variable "endpoint_public_access_cidrs" {
-  description = "CIDRs allowed to reach the K2 Kubernetes API security group rule."
+  description = "Required CIDRs allowed to reach the K2 Kubernetes API. Supply client public IPs rather than the cluster Elastic IP. An empty list is rejected."
   type        = list(string)
   default     = null
+
+  validation {
+    condition     = var.endpoint_public_access_cidrs == null || length(var.endpoint_public_access_cidrs) > 0
+    error_message = "endpoint_public_access_cidrs must contain at least one CIDR."
+  }
 }
 
 variable "cluster_endpoint_public_access_cidrs" {
   description = "Deprecated v20 alias for endpoint_public_access_cidrs."
   type        = list(string)
   default     = null
+
+  validation {
+    condition     = var.cluster_endpoint_public_access_cidrs == null || length(var.cluster_endpoint_public_access_cidrs) > 0
+    error_message = "cluster_endpoint_public_access_cidrs must contain at least one CIDR."
+  }
 }
 
 variable "security_group_additional_rules" {
@@ -274,13 +284,13 @@ variable "cluster_timeouts" {
 }
 
 variable "create_node_security_group" {
-  description = "Whether to create a shared node security group. K2 attaches it through cluster vpc_config."
+  description = "Whether to create a shared node security group. K2 attaches it through cluster vpc_config. Set false and pass node_security_group_id to reuse an existing group."
   type        = bool
   default     = true
 }
 
 variable "node_security_group_id" {
-  description = "Existing shared node security group ID."
+  description = "Existing shared node security group ID used when create_node_security_group is false. Additional rules can still be attached through node_security_group_additional_rules."
   type        = string
   default     = ""
 }
@@ -333,7 +343,7 @@ variable "node_security_group_additional_rules" {
 }
 
 variable "legacy_cluster_params" {
-  description = "RockitCloud-specific control-plane and integrated service configuration."
+  description = "RockitCloud-specific control-plane and integrated service configuration. Nested *_required flags (except cluster_autoscaler_required) are module-level: false omits the block because the provider always enables a present block. Omit the nested block entirely to leave that service disabled."
   type = object({
     cluster_autoscaler_config = optional(object({
       cluster_autoscaler_required = optional(bool, true)
@@ -421,7 +431,8 @@ variable "eks_managed_node_groups" {
       max_unavailable_percentage = optional(number)
     }))
     remote_access = optional(object({
-      ec2_ssh_key = string
+      ec2_ssh_key               = string
+      source_security_group_ids = optional(list(string), [])
     }))
     tags = optional(map(string))
 

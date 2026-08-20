@@ -63,14 +63,16 @@ resource "aws_security_group" "node" {
 }
 
 resource "aws_security_group_rule" "cluster_api" {
-  count = var.create && length(local.endpoint_public_access_cidrs) > 0 ? 1 : 0
+  # K2 stores one CIDR per IpPermission. A single rule with multiple
+  # cidr_blocks cannot be read back, so each CIDR gets its own rule.
+  for_each = var.create ? toset(local.endpoint_public_access_cidrs) : toset([])
 
   type              = "ingress"
   from_port         = var.cluster_api_port
   to_port           = var.cluster_api_port
   protocol          = "tcp"
-  cidr_blocks       = local.endpoint_public_access_cidrs
-  description       = "Kubernetes API access"
+  cidr_blocks       = [each.value]
+  description       = "Kubernetes API access from ${each.value}"
   security_group_id = local.cluster_security_group_id
 }
 

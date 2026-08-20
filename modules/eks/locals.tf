@@ -77,6 +77,28 @@ locals {
     if group.create == null || group.create
   }
 
+  # Presence of these nested blocks enables the matching K2 integrated
+  # service. The provider hardcodes *_required = true, so the module omits
+  # the block when the caller sets the flag to false.
+  legacy_cluster_params = var.legacy_cluster_params == null ? null : {
+    cluster_autoscaler_config = var.legacy_cluster_params.cluster_autoscaler_config
+    docker_registry_config = (
+      try(var.legacy_cluster_params.docker_registry_config.docker_registry_required, true) == false
+    ) ? null : var.legacy_cluster_params.docker_registry_config
+    ebs_provider_config = (
+      try(var.legacy_cluster_params.ebs_provider_config.ebs_provider_required, true) == false
+    ) ? null : var.legacy_cluster_params.ebs_provider_config
+    ingress_config = (
+      try(var.legacy_cluster_params.ingress_config.ingress_required, true) == false
+    ) ? null : var.legacy_cluster_params.ingress_config
+    master_config = var.legacy_cluster_params.master_config
+    nlb_provider_config = (
+      try(var.legacy_cluster_params.nlb_provider_config.nlb_provider_required, true) == false
+    ) ? null : var.legacy_cluster_params.nlb_provider_config
+    placement_config = var.legacy_cluster_params.placement_config
+    user_data_config = var.legacy_cluster_params.user_data_config
+  }
+
   common_tags = merge(
     {
       "kubernetes.io/cluster/${local.cluster_name}" = "owned"
