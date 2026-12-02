@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "c2devel/rockitcloud"
-      version = "~> 25.5.5"
+      version = ">= 26.2.4"
     }
   }
 }

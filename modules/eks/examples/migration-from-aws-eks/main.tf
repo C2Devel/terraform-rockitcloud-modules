@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "c2devel/rockitcloud"
-      version = "~> 25.5.5"
+      version = ">= 26.2.4"
     }
   }
 }
@@ -38,7 +38,7 @@ module "eks" {
   enable_irsa = false
   addons      = {}
 
-  endpoint_public_access_cidrs = var.cluster_api_access_cidrs
+  cluster_api_access_cidrs = var.cluster_api_access_cidrs
 
   # K2 control-plane sizing has no terraform-aws-eks equivalent.
   # Non-HA requires exactly one control-plane subnet in subnet_ids /
@@ -46,7 +46,7 @@ module "eks" {
   legacy_cluster_params = {
     master_config = {
       high_availability = false
-      instance_type     = "c5.large"
+      instance_type     = "c5.2large"
       volume_type       = "gp2"
       volume_size       = 64
     }

@@ -99,13 +99,13 @@ output "node_security_group_id" {
 
 output "eks_managed_node_groups" {
   description = "Map of RockitCloud EKS managed node group resources."
-  value       = aws_eks_node_group.this
+  value       = merge(aws_eks_node_group.this, aws_eks_node_group.autoscaled)
 }
 
 output "eks_managed_node_groups_autoscaling_group_names" {
   description = "Autoscaling group names reported by managed node groups."
   value = compact(flatten([
-    for group in aws_eks_node_group.this :
+    for group in merge(aws_eks_node_group.this, aws_eks_node_group.autoscaled) :
     try(group.resources[*].autoscaling_groups[*].name, [])
   ]))
 }

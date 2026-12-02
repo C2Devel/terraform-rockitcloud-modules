@@ -123,6 +123,12 @@ resource "aws_eks_cluster" "this" {
   }
 
   lifecycle {
+    ignore_changes = [
+      legacy_cluster_params[0].ebs_provider_config[0].ebs_user,
+      legacy_cluster_params[0].nlb_provider_config[0].nlb_user,
+      legacy_cluster_params[0].cluster_autoscaler_config[0].cluster_autoscaler_user,
+    ]
+
     precondition {
       condition     = local.cluster_name != "" && can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$", local.cluster_name))
       error_message = "Set name (preferred) or cluster_name to a valid 1-100 character cluster name."
@@ -140,12 +146,17 @@ resource "aws_eks_cluster" "this" {
 
     precondition {
       condition     = local.high_availability || length(local.control_plane_subnet_ids) == 1
-      error_message = "Non-HA clusters (master_config.high_availability = false) require exactly one control-plane subnet. Use high_availability = true for multi-AZ / multi-subnet deployments."
+      error_message = "Non-HA clusters (master_config.high_availability = false) require exactly one control-plane subnet, got ${length(local.control_plane_subnet_ids)}. To keep several subnet_ids for node groups, set control_plane_subnet_ids to a single subnet for the master. Use high_availability = true for multi-AZ / multi-subnet control planes."
     }
 
     precondition {
-      condition     = !local.create_security_group || var.vpc_id != null
-      error_message = "vpc_id is required when create_security_group is true."
+      condition     = !local.high_availability || try(local.legacy_cluster_params.docker_registry_config, null) == null
+      error_message = "Docker registry (legacy_cluster_params.docker_registry_config) is not supported on high-availability clusters: K2 rejects it with UnsupportedHighAvailabilityService. Set master_config.high_availability = false or omit docker_registry_config."
+    }
+
+    precondition {
+      condition     = !(local.create_security_group || var.create_node_security_group) || (var.vpc_id != null && var.vpc_id != "")
+      error_message = "vpc_id is required when creating either the cluster or the node security group."
     }
 
     precondition {
@@ -154,8 +165,22 @@ resource "aws_eks_cluster" "this" {
     }
 
     precondition {
-      condition     = length(local.endpoint_public_access_cidrs) > 0
-      error_message = "Set endpoint_public_access_cidrs (or cluster_endpoint_public_access_cidrs) to at least one CIDR. An empty list leaves the Kubernetes API unreachable."
+      condition = (
+        local.create_security_group || var.create_node_security_group ||
+        var.node_security_group_id == "" ||
+        local.provided_cluster_security_group_id != var.node_security_group_id
+      )
+      error_message = "Use different existing security groups for the cluster and nodes. Reusing the same ID would create duplicate connectivity rules."
+    }
+
+    precondition {
+      condition     = local.additional_rule_keys_unique
+      error_message = "Additional security group rule keys must not collide with generated <rule>:<cidr> keys. Rename the conflicting rule."
+    }
+
+    precondition {
+      condition     = length(local.cluster_api_access_cidrs) > 0
+      error_message = "Set cluster_api_access_cidrs to at least one CIDR. An empty list leaves the Kubernetes API unreachable."
     }
 
     precondition {
