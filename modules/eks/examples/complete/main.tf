@@ -7,12 +7,12 @@ module "eks" {
   # HA control plane: prefer one subnet per AZ when the region has multiple AZs.
   subnet_ids = aws_subnet.this[*].id
 
-  endpoint_public_access_cidrs = var.cluster_api_access_cidrs
+  cluster_api_access_cidrs = var.cluster_api_access_cidrs
 
   legacy_cluster_params = {
     master_config = {
       high_availability = true
-      instance_type     = "c5.large"
+      instance_type     = "c5.2large"
       volume_type       = "gp2"
       volume_size       = 64
     }
@@ -53,4 +53,9 @@ module "eks" {
   tags = {
     Environment = "example"
   }
+
+  depends_on = [
+    aws_nat_gateway.this,
+    aws_route_table_association.this,
+  ]
 }
