@@ -29,7 +29,7 @@ variable "cluster_version" {
 }
 
 variable "vpc_id" {
-  description = "ID of the VPC where security groups are created."
+  description = "ID of the VPC where security groups are created. Required when creating either the cluster or the node security group."
   type        = string
   default     = null
 }
@@ -207,25 +207,14 @@ variable "cluster_api_port" {
   }
 }
 
-variable "endpoint_public_access_cidrs" {
-  description = "Required CIDRs allowed to reach the K2 Kubernetes API. Supply client public IPs rather than the cluster Elastic IP. An empty list is rejected."
+variable "cluster_api_access_cidrs" {
+  description = "Source CIDRs allowed to reach the K2 Kubernetes API through the cluster security group. An empty list is rejected."
   type        = list(string)
   default     = null
 
   validation {
-    condition     = var.endpoint_public_access_cidrs == null || length(var.endpoint_public_access_cidrs) > 0
-    error_message = "endpoint_public_access_cidrs must contain at least one CIDR."
-  }
-}
-
-variable "cluster_endpoint_public_access_cidrs" {
-  description = "Deprecated v20 alias for endpoint_public_access_cidrs."
-  type        = list(string)
-  default     = null
-
-  validation {
-    condition     = var.cluster_endpoint_public_access_cidrs == null || length(var.cluster_endpoint_public_access_cidrs) > 0
-    error_message = "cluster_endpoint_public_access_cidrs must contain at least one CIDR."
+    condition     = var.cluster_api_access_cidrs == null || length(var.cluster_api_access_cidrs) > 0
+    error_message = "cluster_api_access_cidrs must contain at least one CIDR."
   }
 }
 
@@ -290,7 +279,7 @@ variable "create_node_security_group" {
 }
 
 variable "node_security_group_id" {
-  description = "Existing shared node security group ID used when create_node_security_group is false. Additional rules can still be attached through node_security_group_additional_rules."
+  description = "Existing shared node security group ID used when create_node_security_group is false. Must differ from the supplied cluster security group ID. Additional rules can still be attached through node_security_group_additional_rules."
   type        = string
   default     = ""
 }
@@ -343,7 +332,7 @@ variable "node_security_group_additional_rules" {
 }
 
 variable "legacy_cluster_params" {
-  description = "RockitCloud-specific control-plane and integrated service configuration. Nested *_required flags (except cluster_autoscaler_required) are module-level: false omits the block because the provider always enables a present block. Omit the nested block entirely to leave that service disabled."
+  description = "RockitCloud-specific control-plane and integrated service configuration. Optional as a whole; master_config is required when provided. Nested *_required flags (except cluster_autoscaler_required) are module-level: false omits the block because the provider always enables a present block. Omit the nested block entirely to leave that service disabled."
   type = object({
     cluster_autoscaler_config = optional(object({
       cluster_autoscaler_required = optional(bool, true)
@@ -367,14 +356,14 @@ variable "legacy_cluster_params" {
       public_ip        = optional(string)
       volume_iops      = optional(number)
     }))
-    master_config = optional(object({
+    master_config = object({
       high_availability = bool
       instance_type     = string
       volume_size       = number
       volume_type       = string
       public_ip         = optional(string)
       volume_iops       = optional(number)
-    }))
+    })
     nlb_provider_config = optional(object({
       nlb_provider_required = optional(bool, true)
       nlb_user              = string
@@ -392,18 +381,32 @@ variable "legacy_cluster_params" {
   default = null
 
   validation {
+    condition     = var.legacy_cluster_params == null ? true : var.legacy_cluster_params.master_config != null
+    error_message = "legacy_cluster_params.master_config must be set when legacy_cluster_params is provided. Omit legacy_cluster_params entirely to use cloud defaults."
+  }
+
+  validation {
     condition = var.legacy_cluster_params == null || try(
       contains(["cloud-config", "x-shellscript"], var.legacy_cluster_params.user_data_config.user_data_content_type),
       true
     )
     error_message = "legacy_cluster_params.user_data_config.user_data_content_type must be cloud-config or x-shellscript."
   }
+
+  validation {
+    condition = var.legacy_cluster_params == null ? true : alltrue([
+      for config in [var.legacy_cluster_params.ingress_config, var.legacy_cluster_params.docker_registry_config] :
+      config == null ? true : contains(["gp2", "io2", "st2", "st3"], config.volume_type)
+    ])
+    error_message = "legacy_cluster_params ingress_config.volume_type and docker_registry_config.volume_type must be one of gp2, io2, st2, st3."
+  }
 }
 
 variable "eks_managed_node_group_defaults" {
-  description = "Default values merged into each eks_managed_node_groups entry."
+  description = "Shared node group defaults. Non-null per-group attributes override these with a shallow merge; nested maps and objects are replaced as a whole. The create flag is read only from each group."
   type        = any
   default     = {}
+  nullable    = false
 }
 
 variable "eks_managed_node_groups" {
@@ -431,12 +434,11 @@ variable "eks_managed_node_groups" {
       max_unavailable_percentage = optional(number)
     }))
     remote_access = optional(object({
-      ec2_ssh_key               = string
+      ec2_ssh_key = string
       source_security_group_ids = optional(list(string), [])
     }))
     tags = optional(map(string))
 
-    # Accepted only to produce explicit compatibility errors.
     ami_id                 = optional(string)
     ami_type               = optional(string)
     force_update_version   = optional(bool)
@@ -451,12 +453,12 @@ variable "eks_managed_node_groups" {
   validation {
     condition = alltrue([
       for group in values(var.eks_managed_node_groups) :
-      try(group.min_size >= 1, true) &&
+      try(group.min_size >= 0, true) &&
       try(group.max_size >= 1, true) &&
       try(group.desired_size >= group.min_size, true) &&
       try(group.desired_size <= group.max_size, true)
     ])
-    error_message = "Each managed node group must satisfy 1 <= min_size <= desired_size <= max_size."
+    error_message = "Each managed node group must satisfy 0 <= min_size <= desired_size <= max_size and max_size >= 1."
   }
 
   validation {
@@ -501,6 +503,14 @@ variable "eks_managed_node_groups" {
       group.launch_template_name == null
     ])
     error_message = "RockitCloud managed node groups do not support IAM roles, custom AMIs, release versions, force updates, or launch templates."
+  }
+
+  validation {
+    condition = alltrue([
+      for group in values(var.eks_managed_node_groups) :
+      try(length(group.remote_access.source_security_group_ids), 0) == 0
+    ])
+    error_message = "RockitCloud managed node groups do not support remote_access.source_security_group_ids: the K2 API rejects it. Allow SSH through node_security_group_additional_rules instead."
   }
 
   validation {
