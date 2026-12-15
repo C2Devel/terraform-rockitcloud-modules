@@ -8,6 +8,7 @@ Terraform modules for RockitCloud (K2), using the `c2devel/rockitcloud` provider
 | --- | --- |
 | [`eks`](modules/eks) | Kubernetes cluster, managed node groups and security groups |
 | [`elasticsearch`](modules/elasticsearch) | Managed Elasticsearch with standalone, arbitrator and cluster topologies and optional Kibana |
+| [`kafka`](modules/kafka) | Managed Apache Kafka with [examples for a single broker, combined broker/coordinator nodes and dedicated coordinators](modules/kafka/examples) |
 | [`mongodb`](modules/mongodb) | Managed MongoDB databases, users and roles, with [standalone, arbitrator and replica set examples](modules/mongodb#examples) |
 | [`mysql`](modules/mysql) | Managed MySQL, MariaDB and Percona services, accounts and databases |
 | [`pgsql`](modules/pgsql) | Managed PostgreSQL service, users and databases |
