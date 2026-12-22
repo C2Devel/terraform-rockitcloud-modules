@@ -7,7 +7,7 @@ resource "aws_paas_service" "this" {
   security_group_ids           = var.security_group_ids
   high_availability            = local.high_availability
   instance_qty                 = local.topology.instance_qty
-  delete_interfaces_on_destroy = var.delete_interfaces_on_destroy
+  delete_interfaces_on_destroy = coalesce(var.delete_interfaces_on_destroy, length(var.network_interface_ids) == 0)
 
   root_volume {
     type = var.root_volume.type

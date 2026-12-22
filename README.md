@@ -13,6 +13,7 @@ Terraform modules for RockitCloud (K2), using the `c2devel/rockitcloud` provider
 | [`mongodb`](modules/mongodb) | Managed MongoDB databases, users and roles, with [standalone, arbitrator and replica set examples](modules/mongodb#examples) |
 | [`mysql`](modules/mysql) | Managed MySQL, MariaDB and Percona services, accounts and databases |
 | [`pgsql`](modules/pgsql) | Managed PostgreSQL service, users and databases |
+| [`prometheus`](modules/prometheus) | Managed Prometheus, Alertmanager and Grafana on a single VM, with examples for [a subnet](modules/prometheus/examples/subnet) and [an existing ENI](modules/prometheus/examples/eni) |
 | [`redis`](modules/redis) | Managed Redis cache or database with [standalone, Sentinel and native cluster examples](modules/redis#examples) |
 
 ## Usage
@@ -24,6 +25,11 @@ Use the chosen subdirectory as the module source. For MySQL, use
 For ELK, use `//modules/elk` with a Git source. See the
 [usage example](modules/elk#usage), [access settings](modules/elk#access-to-kibana-and-elasticsearch)
 and [update and import limitations](modules/elk#changes-and-import).
+
+For Prometheus, use `//modules/prometheus` with a Git source. See the
+[usage example](modules/prometheus#usage), [network and access requirements](modules/prometheus#network-and-access),
+[monitoring integrations](modules/prometheus#outputs-and-integrations) and
+[update and import limitations](modules/prometheus#changes-and-import).
 
 For EKS, use `modules/eks`. See its
 [usage example](modules/eks#usage), [requirements](modules/eks#requirements)

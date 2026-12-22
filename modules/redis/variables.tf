@@ -96,10 +96,9 @@ variable "security_group_ids" {
 }
 
 variable "delete_interfaces_on_destroy" {
-  description = "Whether K2 deletes service network interfaces when it deletes the service."
+  description = "Whether K2 deletes service network interfaces when it deletes the service. If omitted, K2-created interfaces are deleted and interfaces supplied through network_interface_ids are preserved."
   type        = bool
-  default     = false
-  nullable    = false
+  default     = null
 }
 
 variable "ssh_key_name" {

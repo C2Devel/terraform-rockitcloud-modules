@@ -54,14 +54,27 @@ run "standalone_defaults" {
     condition = (
       aws_paas_service.this.redis[0].persistence_rdb &&
       !aws_paas_service.this.redis[0].persistence_aof &&
-      !aws_paas_service.this.delete_interfaces_on_destroy &&
+      aws_paas_service.this.delete_interfaces_on_destroy &&
       aws_paas_service.this.root_volume[0].type == "st2" &&
       aws_paas_service.this.root_volume[0].size == 32 &&
       length(aws_paas_service.this.auto_disk_expansion) == 0 &&
       length(aws_paas_service.this.redis[0].monitoring) == 0 &&
       length(aws_paas_service.this.redis[0].logging) == 0
     )
-    error_message = "The default plan must enable RDB, preserve interfaces, and omit optional blocks."
+    error_message = "The default plan must enable RDB, delete interfaces on destroy, and omit optional blocks."
+  }
+}
+
+run "preserve_automatically_created_interfaces_when_requested" {
+  command = plan
+
+  variables {
+    delete_interfaces_on_destroy = false
+  }
+
+  assert {
+    condition     = !aws_paas_service.this.delete_interfaces_on_destroy
+    error_message = "An explicit false must preserve the interfaces K2 creates from the specified subnets."
   }
 }
 
@@ -111,9 +124,10 @@ run "native_three_in_one_zone" {
       aws_paas_service.this.high_availability &&
       aws_paas_service.this.instance_qty == 3 &&
       aws_paas_service.this.redis[0].cluster_type == "native" &&
+      !aws_paas_service.this.delete_interfaces_on_destroy &&
       aws_paas_service.this.network_interface_ids == toset(["eni-a", "eni-b", "eni-c"])
     )
-    error_message = "native_3 must use three HA nodes with the specified interfaces."
+    error_message = "native_3 must use three HA nodes with the specified interfaces and preserve those interfaces by default."
   }
 }
 
