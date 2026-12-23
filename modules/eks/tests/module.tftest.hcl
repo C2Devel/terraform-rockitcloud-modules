@@ -33,11 +33,11 @@ mock_provider "aws" {
 }
 
 variables {
-  name                         = "test-cluster"
-  kubernetes_version           = "1.33.1"
-  vpc_id                       = "vpc-test"
-  subnet_ids                   = ["subnet-a", "subnet-b"]
-  endpoint_public_access_cidrs = ["192.0.2.10/32"]
+  name                     = "test-cluster"
+  kubernetes_version       = "1.33.1"
+  vpc_id                   = "vpc-test"
+  subnet_ids               = ["subnet-a", "subnet-b"]
+  cluster_api_access_cidrs = ["192.0.2.10/32"]
 
   eks_managed_node_groups = {
     system = {
@@ -111,6 +111,87 @@ run "managed_node_group_defaults" {
   assert {
     condition     = aws_eks_node_group.this["defaulted"].disk_size == 80
     error_message = "Managed node group disk defaults must be preserved."
+  }
+}
+
+run "node_group_defaults_accept_null_attributes" {
+  command = plan
+
+  variables {
+    eks_managed_node_group_defaults = {
+      subnet_ids = null
+      min_size   = null
+      labels     = null
+      taints     = null
+    }
+    eks_managed_node_groups = { general = {} }
+  }
+
+  assert {
+    condition = (
+      aws_eks_node_group.this["general"].subnet_ids == toset(["subnet-a", "subnet-b"]) &&
+      aws_eks_node_group.this["general"].scaling_config[0].desired_size == 1
+    )
+    error_message = "Null shared defaults must behave like omitted per-group attributes."
+  }
+}
+
+run "null_node_group_defaults_are_omitted" {
+  command = plan
+
+  variables {
+    eks_managed_node_group_defaults = null
+    eks_managed_node_groups         = { general = {} }
+  }
+
+  assert {
+    condition     = aws_eks_node_group.this["general"].scaling_config[0].desired_size == 1
+    error_message = "A null defaults object must use the built-in defaults."
+  }
+}
+
+run "node_group_defaults_accept_partial_update_config" {
+  command = plan
+
+  variables {
+    eks_managed_node_group_defaults = {
+      update_config = { max_unavailable = 1 }
+    }
+    eks_managed_node_groups = { general = {} }
+  }
+
+  assert {
+    condition     = aws_eks_node_group.this["general"].update_config[0].max_unavailable == 1
+    error_message = "Shared update_config must accept a single unavailable limit."
+  }
+}
+
+run "autoscaled_defaults_accept_taint_without_value" {
+  command = plan
+
+  variables {
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.2large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      cluster_autoscaler_config = {}
+    }
+    eks_managed_node_group_defaults = {
+      taints        = { dedicated = { key = "dedicated", effect = "NO_SCHEDULE" } }
+      update_config = { max_unavailable_percentage = 50 }
+    }
+    eks_managed_node_groups = { general = {} }
+  }
+
+  assert {
+    condition = (
+      length(aws_eks_node_group.autoscaled["general"].taint) == 1 &&
+      aws_eks_node_group.autoscaled["general"].update_config[0].max_unavailable_percentage == 50
+    )
+    error_message = "Autoscaled groups must accept omitted nested optional attributes in shared defaults."
   }
 }
 
@@ -389,6 +470,52 @@ run "non_ha_accepts_single_control_plane_subnet" {
   }
 }
 
+run "non_ha_accepts_control_plane_subnet_override" {
+  command = plan
+
+  variables {
+    subnet_ids               = ["subnet-a", "subnet-b"]
+    control_plane_subnet_ids = ["subnet-master"]
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = false
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this[0].vpc_config[0].subnet_ids == toset(["subnet-master"]) &&
+      aws_eks_node_group.this["system"].subnet_ids == toset(["subnet-a", "subnet-b"])
+    )
+    error_message = "A single control_plane_subnet_ids entry must satisfy non-HA while node groups keep subnet_ids."
+  }
+}
+
+run "non_ha_rejects_multiple_control_plane_subnet_overrides" {
+  command = plan
+
+  variables {
+    subnet_ids               = ["subnet-a"]
+    control_plane_subnet_ids = ["subnet-master-a", "subnet-master-b"]
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = false
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+    }
+  }
+
+  expect_failures = [
+    aws_eks_cluster.this,
+  ]
+}
+
 run "v20_cluster_aliases" {
   command = plan
 
@@ -403,8 +530,7 @@ run "v20_cluster_aliases" {
     cluster_service_ipv4_cidr               = "10.97.0.0/16"
     additional_security_group_ids           = null
     cluster_additional_security_group_ids   = ["sg-additional"]
-    endpoint_public_access_cidrs            = null
-    cluster_endpoint_public_access_cidrs    = ["192.0.2.20/32"]
+    cluster_api_access_cidrs                = ["192.0.2.20/32"]
     create_security_group                   = null
     create_cluster_security_group           = true
     security_group_name                     = null
@@ -448,15 +574,71 @@ run "reject_conflicting_v20_v21_aliases" {
   ]
 }
 
-run "reject_min_size_zero" {
+run "desired_size_defaults_to_minimum_above_one" {
+  command = plan
+
+  variables {
+    eks_managed_node_group_defaults = { min_size = 2 }
+    eks_managed_node_groups = {
+      system = { max_size = 4 }
+    }
+  }
+
+  assert {
+    condition     = aws_eks_node_group.this["system"].scaling_config[0].desired_size == 2
+    error_message = "An omitted desired size must respect the effective minimum size."
+  }
+}
+
+run "scale_to_zero_is_accepted" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      batch = {
+        min_size     = 0
+        max_size     = 1
+        desired_size = 0
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_eks_node_group.this["batch"].scaling_config[0].min_size == 0 &&
+      aws_eks_node_group.this["batch"].scaling_config[0].desired_size == 0
+    )
+    error_message = "min_size and desired_size of 0 must be accepted: K2 supports scaling a node group to zero."
+  }
+}
+
+run "reject_negative_min_size" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      invalid = {
+        min_size     = -1
+        max_size     = 1
+        desired_size = 0
+      }
+    }
+  }
+
+  expect_failures = [
+    var.eks_managed_node_groups,
+  ]
+}
+
+run "reject_max_size_zero" {
   command = plan
 
   variables {
     eks_managed_node_groups = {
       invalid = {
         min_size     = 0
-        max_size     = 1
-        desired_size = 1
+        max_size     = 0
+        desired_size = 0
       }
     }
   }
@@ -539,8 +721,8 @@ run "multiple_api_cidrs_create_separate_rules" {
   command = plan
 
   variables {
-    endpoint_public_access_cidrs = ["172.31.0.0/16", "203.0.113.10/32"]
-    eks_managed_node_groups      = {}
+    cluster_api_access_cidrs = ["172.31.0.0/16", "203.0.113.10/32"]
+    eks_managed_node_groups  = {}
   }
 
   assert {
@@ -553,16 +735,145 @@ run "multiple_api_cidrs_create_separate_rules" {
   }
 }
 
+run "additional_rule_single_cidr_keeps_key" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    node_security_group_additional_rules = {
+      ssh = {
+        from_port   = 22
+        to_port     = 22
+        cidr_blocks = ["203.0.113.10/32"]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group_rule.node_additional) == 1 &&
+      aws_security_group_rule.node_additional["ssh"].cidr_blocks == tolist(["203.0.113.10/32"])
+    )
+    error_message = "A single-CIDR rule must keep its original map key so deployed rules keep their state address."
+  }
+}
+
+run "node_additional_rule_multiple_cidrs_create_separate_rules" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    node_security_group_additional_rules = {
+      ssh = {
+        from_port   = 22
+        to_port     = 22
+        cidr_blocks = ["203.0.113.10/32", "198.51.100.7/32"]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group_rule.node_additional) == 2 &&
+      aws_security_group_rule.node_additional["ssh"].cidr_blocks == tolist(["203.0.113.10/32"]) &&
+      aws_security_group_rule.node_additional["ssh:198.51.100.7/32"].cidr_blocks == tolist(["198.51.100.7/32"])
+    )
+    error_message = "Each CIDR of a node rule must become its own rule; the first CIDR keeps the rule key."
+  }
+}
+
+run "cluster_additional_rule_multiple_cidrs_create_separate_rules" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    security_group_additional_rules = {
+      api_extra = {
+        from_port   = 8443
+        to_port     = 8443
+        cidr_blocks = ["203.0.113.10/32", "198.51.100.7/32"]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group_rule.cluster_additional) == 2 &&
+      aws_security_group_rule.cluster_additional["api_extra"].cidr_blocks == tolist(["203.0.113.10/32"]) &&
+      aws_security_group_rule.cluster_additional["api_extra:198.51.100.7/32"].cidr_blocks == tolist(["198.51.100.7/32"])
+    )
+    error_message = "Each CIDR of a cluster rule must become its own rule; the first CIDR keeps the rule key."
+  }
+}
+
+run "additional_rule_repeated_cidr_creates_one_rule" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    node_security_group_additional_rules = {
+      ssh = {
+        from_port   = 22
+        to_port     = 22
+        cidr_blocks = ["203.0.113.10/32", "203.0.113.10/32"]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group_rule.node_additional) == 1 &&
+      aws_security_group_rule.node_additional["ssh"].cidr_blocks == tolist(["203.0.113.10/32"])
+    )
+    error_message = "A CIDR repeated in one rule must produce a single rule under the rule key."
+  }
+}
+
+# A single CIDR that is known only after apply must still plan: the rule keeps
+# a static key. The fixture supplies such a value for a cluster and a node rule;
+# the run passes when the plan succeeds.
+run "additional_rule_single_cidr_known_after_apply" {
+  command = plan
+
+  module {
+    source = "./tests/unknown_cidr"
+  }
+}
+
+run "additional_rule_with_source_group_is_not_expanded" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    node_security_group_additional_rules = {
+      from_cluster = {
+        from_port                     = 9090
+        to_port                       = 9090
+        source_cluster_security_group = true
+        cidr_blocks                   = ["203.0.113.10/32", "198.51.100.7/32"]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group_rule.node_additional) == 1 &&
+      contains(keys(aws_security_group_rule.node_additional), "from_cluster")
+    )
+    error_message = "A rule sourced from a security group ignores cidr_blocks and must not be expanded."
+  }
+}
+
 run "empty_api_cidrs_are_rejected" {
   command = plan
 
   variables {
-    endpoint_public_access_cidrs = []
-    eks_managed_node_groups      = {}
+    cluster_api_access_cidrs = []
+    eks_managed_node_groups  = {}
   }
 
   expect_failures = [
-    var.endpoint_public_access_cidrs,
+    var.cluster_api_access_cidrs,
   ]
 }
 
@@ -570,9 +881,8 @@ run "missing_api_cidrs_are_rejected" {
   command = plan
 
   variables {
-    endpoint_public_access_cidrs         = null
-    cluster_endpoint_public_access_cidrs = null
-    eks_managed_node_groups              = {}
+    cluster_api_access_cidrs = null
+    eks_managed_node_groups  = {}
   }
 
   expect_failures = [
@@ -607,17 +917,310 @@ run "disabled_ingress_block_is_omitted" {
   }
 }
 
+run "integrated_service_volume_types_are_accepted" {
+  command = plan
+
+  variables {
+    # The docker registry requires a single-master cluster.
+    subnet_ids              = ["subnet-a"]
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = false
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      ingress_config = {
+        instance_type = "c5.large"
+        volume_size   = 32
+        volume_type   = "st3"
+      }
+      docker_registry_config = {
+        volume_size = 32
+        volume_type = "io2"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this[0].legacy_cluster_params[0].ingress_config[0].volume_type == "st3" &&
+      aws_eks_cluster.this[0].legacy_cluster_params[0].docker_registry_config[0].volume_type == "io2"
+    )
+    error_message = "Volume types documented by the K2 API must be accepted."
+  }
+}
+
+run "reject_unknown_ingress_volume_type" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      ingress_config = {
+        instance_type = "c5.large"
+        volume_size   = 32
+        volume_type   = "gp3"
+      }
+    }
+  }
+
+  expect_failures = [var.legacy_cluster_params]
+}
+
+run "reject_unknown_docker_registry_volume_type" {
+  command = plan
+
+  variables {
+    subnet_ids              = ["subnet-a"]
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = false
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      docker_registry_config = {
+        volume_size = 32
+        volume_type = "standard"
+      }
+    }
+  }
+
+  expect_failures = [var.legacy_cluster_params]
+}
+
+run "reject_docker_registry_on_ha_cluster" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      docker_registry_config = {
+        volume_size = 32
+        volume_type = "gp2"
+      }
+    }
+  }
+
+  expect_failures = [aws_eks_cluster.this[0]]
+}
+
+run "reject_null_master_config" {
+  command = plan
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params   = { master_config = null }
+  }
+  expect_failures = [var.legacy_cluster_params]
+}
+
+run "omit_legacy_cluster_params" {
+  command = plan
+  variables {
+    legacy_cluster_params = null
+  }
+  assert {
+    condition     = local.legacy_cluster_params == null
+    error_message = "Omitted legacy_cluster_params must remain null."
+  }
+}
+
+run "disabled_docker_registry_is_allowed_on_ha_cluster" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      docker_registry_config = {
+        docker_registry_required = false
+        volume_size              = 32
+        volume_type              = "gp2"
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_eks_cluster.this[0].legacy_cluster_params[0].docker_registry_config) == 0
+    error_message = "A disabled docker registry must not be sent and must not block an HA cluster."
+  }
+}
+
+run "kubernetes_taints_are_accepted" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      general = {
+        taints = {
+          prefixed = {
+            key    = "example.com/my_key"
+            value  = "v"
+            effect = "PREFER_NO_SCHEDULE"
+          }
+          no_value = {
+            key    = "dedicated"
+            effect = "NO_SCHEDULE"
+          }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_eks_node_group.this["general"].taint) == 2
+    error_message = "Taints valid in Kubernetes must be accepted, including '_' in a prefixed key."
+  }
+}
+
+run "reject_taint_value_with_leading_dash" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      general = {
+        taints = {
+          probe = {
+            key    = "probe"
+            value  = "-v"
+            effect = "PREFER_NO_SCHEDULE"
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [aws_eks_node_group.this]
+}
+
+run "reject_taint_key_with_leading_dash" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      general = {
+        taints = {
+          probe = {
+            key    = "-probe"
+            value  = "v"
+            effect = "PREFER_NO_SCHEDULE"
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [aws_eks_node_group.this]
+}
+
+run "default_placement_config_is_omitted" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      placement_config = {
+        tenancy  = "default"
+        affinity = "default"
+      }
+    }
+  }
+
+  assert {
+    condition     = local.legacy_cluster_params.placement_config == null
+    error_message = "An all-default placement_config must be omitted: the provider does not read it back and would replace the cluster on every apply."
+  }
+}
+
+run "empty_placement_config_is_omitted" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      placement_config = {}
+    }
+  }
+
+  assert {
+    condition     = local.legacy_cluster_params.placement_config == null
+    error_message = "placement_config with only the default tenancy must be omitted."
+  }
+}
+
+run "dedicated_host_placement_config_is_sent" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {}
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      placement_config = {
+        tenancy  = "host"
+        affinity = "host"
+        host_id  = "h-12345678"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this[0].legacy_cluster_params[0].placement_config[0].tenancy == "host" &&
+      aws_eks_cluster.this[0].legacy_cluster_params[0].placement_config[0].affinity == "host" &&
+      aws_eks_cluster.this[0].legacy_cluster_params[0].placement_config[0].host_id == "h-12345678"
+    )
+    error_message = "A dedicated-host placement_config must reach the provider unchanged."
+  }
+}
+
 run "existing_security_groups_are_reused" {
   command = plan
 
   variables {
-    vpc_id                       = null
-    create_security_group        = false
-    security_group_id            = "sg-existing-cluster"
-    create_node_security_group   = false
-    node_security_group_id       = "sg-existing-node"
-    endpoint_public_access_cidrs = ["203.0.113.10/32"]
-    eks_managed_node_groups      = {}
+    vpc_id                     = null
+    create_security_group      = false
+    security_group_id          = "sg-existing-cluster"
+    create_node_security_group = false
+    node_security_group_id     = "sg-existing-node"
+    cluster_api_access_cidrs   = ["203.0.113.10/32"]
+    eks_managed_node_groups    = {}
   }
 
   assert {
@@ -632,7 +1235,74 @@ run "existing_security_groups_are_reused" {
   }
 }
 
-run "node_group_remote_access_source_sgs" {
+run "node_security_group_requires_vpc_with_external_cluster_group" {
+  command = plan
+
+  variables {
+    create_security_group = false
+    security_group_id     = "sg-existing-cluster"
+    vpc_id                = null
+  }
+
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_same_existing_cluster_and_node_security_group" {
+  command = plan
+
+  variables {
+    create_security_group      = false
+    security_group_id          = "sg-shared"
+    create_node_security_group = false
+    node_security_group_id     = "sg-shared"
+  }
+
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_cluster_rule_key_collision" {
+  command = plan
+
+  variables {
+    security_group_additional_rules = {
+      api = {
+        from_port   = 8443
+        to_port     = 8443
+        cidr_blocks = ["192.0.2.1/32", "192.0.2.2/32"]
+      }
+      "api:192.0.2.2/32" = {
+        from_port   = 9443
+        to_port     = 9443
+        cidr_blocks = ["198.51.100.1/32"]
+      }
+    }
+  }
+
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_node_rule_key_collision" {
+  command = plan
+
+  variables {
+    node_security_group_additional_rules = {
+      ssh = {
+        from_port   = 22
+        to_port     = 22
+        cidr_blocks = ["192.0.2.1/32", "192.0.2.2/32"]
+      }
+      "ssh:192.0.2.2/32" = {
+        from_port   = 2222
+        to_port     = 2222
+        cidr_blocks = ["198.51.100.1/32"]
+      }
+    }
+  }
+
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "node_group_remote_access_key_name" {
   command = plan
 
   variables {
@@ -643,8 +1313,7 @@ run "node_group_remote_access_source_sgs" {
         max_size       = 2
         desired_size   = 1
         remote_access = {
-          ec2_ssh_key               = "worker-key"
-          source_security_group_ids = ["sg-bastion"]
+          ec2_ssh_key = "worker-key"
         }
       }
     }
@@ -653,8 +1322,218 @@ run "node_group_remote_access_source_sgs" {
   assert {
     condition = (
       aws_eks_node_group.this["general"].remote_access[0].ec2_ssh_key == "worker-key" &&
-      aws_eks_node_group.this["general"].remote_access[0].source_security_group_ids == toset(["sg-bastion"])
+      try(length(aws_eks_node_group.this["general"].remote_access[0].source_security_group_ids), 0) == 0
     )
-    error_message = "Node group remote_access must pass the key pair name and source security group IDs to the provider."
+    error_message = "Node group remote_access must pass the key pair name and must not send source security group IDs, which the K2 API rejects."
+  }
+}
+
+run "reject_node_group_remote_access_source_sgs" {
+  command = plan
+
+  variables {
+    eks_managed_node_groups = {
+      invalid = {
+        remote_access = {
+          ec2_ssh_key               = "worker-key"
+          source_security_group_ids = ["sg-bastion"]
+        }
+      }
+    }
+  }
+
+  expect_failures = [
+    var.eks_managed_node_groups,
+  ]
+}
+
+run "reject_node_group_defaults_remote_access_source_sgs" {
+  command = plan
+
+  variables {
+    eks_managed_node_group_defaults = {
+      remote_access = {
+        ec2_ssh_key               = "worker-key"
+        source_security_group_ids = ["sg-bastion"]
+      }
+    }
+    eks_managed_node_groups = {
+      general = {}
+    }
+  }
+
+  expect_failures = [
+    aws_eks_node_group.this,
+  ]
+}
+
+run "security_groups_do_not_carry_cluster_discovery_tag" {
+  command = plan
+
+  variables {
+    tags = {
+      Environment                          = "test"
+      "kubernetes.io/cluster/test-cluster" = "shared"
+    }
+  }
+
+  assert {
+    condition = (
+      !contains(keys(aws_security_group.cluster[0].tags), "kubernetes.io/cluster/test-cluster") &&
+      !contains(keys(aws_security_group.node[0].tags), "kubernetes.io/cluster/test-cluster")
+    )
+    error_message = "Module security groups must not carry the cluster discovery tag: K2 tags its primary security group, and the load balancer controller needs exactly one tagged group per node."
+  }
+
+  assert {
+    condition = (
+      aws_security_group.cluster[0].tags["Environment"] == "test" &&
+      aws_security_group.node[0].tags["Environment"] == "test"
+    )
+    error_message = "Other common tags must still reach the module security groups."
+  }
+
+  assert {
+    condition     = aws_eks_cluster.this[0].tags["kubernetes.io/cluster/test-cluster"] == "shared"
+    error_message = "The cluster itself must keep the cluster discovery tag."
+  }
+}
+
+run "explicit_security_group_tags_are_kept" {
+  command = plan
+
+  variables {
+    security_group_tags = {
+      "kubernetes.io/cluster/test-cluster" = "owned"
+    }
+  }
+
+  assert {
+    condition     = aws_security_group.cluster[0].tags["kubernetes.io/cluster/test-cluster"] == "owned"
+    error_message = "An explicitly requested security group tag must be applied as given."
+  }
+}
+
+run "autoscaler_uses_autoscaled_node_groups" {
+  command = plan
+
+  variables {
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.2large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      cluster_autoscaler_config = {
+        cluster_autoscaler_user = "eks user"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_eks_node_group.this) == 0 &&
+      length(aws_eks_node_group.autoscaled) == 2 &&
+      aws_eks_node_group.autoscaled["applications"].scaling_config[0].desired_size == 2
+    )
+    error_message = "With the Cluster Autoscaler enabled, node groups must come from aws_eks_node_group.autoscaled, which ignores desired_size after creation."
+  }
+
+  assert {
+    condition     = length(output.eks_managed_node_groups) == 2
+    error_message = "The eks_managed_node_groups output must include autoscaled node groups."
+  }
+}
+
+run "disabled_autoscaler_keeps_terraform_managed_size" {
+  command = plan
+
+  variables {
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.2large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      cluster_autoscaler_config = {
+        cluster_autoscaler_required = false
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_eks_node_group.this) == 2 && length(aws_eks_node_group.autoscaled) == 0
+    error_message = "With cluster_autoscaler_required = false, Terraform must keep managing the node group size."
+  }
+}
+
+run "autoscaled_node_groups_are_validated" {
+  command = plan
+
+  variables {
+    legacy_cluster_params = {
+      master_config = {
+        high_availability = true
+        instance_type     = "c5.2large"
+        volume_size       = 64
+        volume_type       = "gp2"
+      }
+      cluster_autoscaler_config = {}
+    }
+    eks_managed_node_groups = {
+      general = {
+        capacity_type = "ON_DEMAND"
+        taints = {
+          probe = {
+            key    = "probe"
+            value  = "-v"
+            effect = "PREFER_NO_SCHEDULE"
+          }
+        }
+      }
+    }
+  }
+
+  expect_failures = [aws_eks_node_group.autoscaled]
+}
+
+run "standalone_default_egress" {
+  command = plan
+  assert {
+    condition = (
+      aws_security_group_rule.cluster_egress[0].type == "egress" &&
+      aws_security_group_rule.cluster_egress[0].protocol == "-1" &&
+      aws_security_group_rule.cluster_egress[0].cidr_blocks == tolist(["0.0.0.0/0"]) &&
+      aws_security_group_rule.node_egress[0].type == "egress" &&
+      aws_security_group_rule.node_egress[0].cidr_blocks == tolist(["0.0.0.0/0"])
+    )
+    error_message = "Module-owned groups must retain default outbound access as separate rules."
+  }
+}
+
+run "no_default_egress_for_external_groups" {
+  command = plan
+  variables {
+    create_security_group      = false
+    security_group_id          = "sg-external-cluster"
+    create_node_security_group = false
+    node_security_group_id     = "sg-external-node"
+  }
+  assert {
+    condition     = length(aws_security_group_rule.cluster_egress) == 0 && length(aws_security_group_rule.node_egress) == 0
+    error_message = "External groups must not receive default egress rules."
+  }
+}
+
+run "disable_recommended_node_egress" {
+  command = plan
+  variables {
+    node_security_group_enable_recommended_rules = false
+  }
+  assert {
+    condition     = length(aws_security_group_rule.node_egress) == 0 && length(aws_security_group_rule.cluster_egress) == 1
+    error_message = "Disabling recommended node rules must leave cluster egress intact."
   }
 }

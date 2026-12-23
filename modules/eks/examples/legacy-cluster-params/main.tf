@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "c2devel/rockitcloud"
-      version = "~> 25.5.5"
+      version = ">= 26.2.4"
     }
   }
 }
@@ -34,8 +34,13 @@ variable "cluster_api_access_cidrs" {
   type        = list(string)
 }
 
-variable "ebs_user_arn" {
-  description = "K2 service-user ARN used by the EBS provider."
+variable "ebs_user_name" {
+  description = "Name of the K2 user for the EBS provider, as shown in the console (for example \"eks user\"). K2 rejects the user login and the user ID."
+  type        = string
+}
+
+variable "cluster_autoscaler_user_name" {
+  description = "Name of the K2 user for the Cluster Autoscaler, as shown in the console."
   type        = string
 }
 
@@ -47,13 +52,13 @@ module "eks" {
   vpc_id             = var.vpc_id
   subnet_ids         = var.subnet_ids
 
-  endpoint_public_access_cidrs = var.cluster_api_access_cidrs
-  pod_ipv4_cidr                = "10.244.0.0/16"
+  cluster_api_access_cidrs = var.cluster_api_access_cidrs
+  pod_ipv4_cidr            = "10.244.0.0/16"
 
   legacy_cluster_params = {
     master_config = {
       high_availability = false
-      instance_type     = "c5.large"
+      instance_type     = "c5.2large"
       volume_type       = "gp2"
       volume_size       = 64
     }
@@ -65,11 +70,12 @@ module "eks" {
     }
 
     ebs_provider_config = {
-      ebs_user = var.ebs_user_arn
+      ebs_user = var.ebs_user_name
     }
 
     cluster_autoscaler_config = {
       cluster_autoscaler_required = true
+      cluster_autoscaler_user     = var.cluster_autoscaler_user_name
     }
 
     user_data_config = {
