@@ -11,6 +11,7 @@ Terraform modules for RockitCloud (K2), using the `c2devel/rockitcloud` provider
 | [`mongodb`](modules/mongodb) | Managed MongoDB databases, users and roles, with [standalone, arbitrator and replica set examples](modules/mongodb#examples) |
 | [`mysql`](modules/mysql) | Managed MySQL, MariaDB and Percona services, accounts and databases |
 | [`pgsql`](modules/pgsql) | Managed PostgreSQL service, users and databases |
+| [`rabbitmq`](modules/rabbitmq) | Managed RabbitMQ with single-node and HA deployments, automatic disk expansion, Prometheus monitoring and ELK logging |
 | [`redis`](modules/redis) | Managed Redis cache or database with [standalone, Sentinel and native cluster examples](modules/redis#examples) |
 
 ## Usage
