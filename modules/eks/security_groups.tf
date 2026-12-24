@@ -6,17 +6,10 @@ resource "aws_security_group" "cluster" {
   description = local.security_group_description
   vpc_id      = var.vpc_id
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
   revoke_rules_on_delete = true
 
   tags = merge(
-    local.common_tags,
+    local.security_group_common_tags,
     {
       Name = local.security_group_name
     },
@@ -36,21 +29,10 @@ resource "aws_security_group" "node" {
   description = var.node_security_group_description
   vpc_id      = var.vpc_id
 
-  dynamic "egress" {
-    for_each = var.node_security_group_enable_recommended_rules ? [1] : []
-
-    content {
-      from_port   = 0
-      to_port     = 0
-      protocol    = "-1"
-      cidr_blocks = ["0.0.0.0/0"]
-    }
-  }
-
   revoke_rules_on_delete = true
 
   tags = merge(
-    local.common_tags,
+    local.security_group_common_tags,
     {
       Name = local.node_security_group_name
     },
@@ -62,10 +44,30 @@ resource "aws_security_group" "node" {
   }
 }
 
+resource "aws_security_group_rule" "cluster_egress" {
+  count = var.create && local.create_security_group ? 1 : 0
+
+  type              = "egress"
+  from_port         = 0
+  to_port           = 0
+  protocol          = "-1"
+  cidr_blocks       = ["0.0.0.0/0"]
+  security_group_id = aws_security_group.cluster[0].id
+}
+
+resource "aws_security_group_rule" "node_egress" {
+  count = var.create && var.create_node_security_group && var.node_security_group_enable_recommended_rules ? 1 : 0
+
+  type              = "egress"
+  from_port         = 0
+  to_port           = 0
+  protocol          = "-1"
+  cidr_blocks       = ["0.0.0.0/0"]
+  security_group_id = aws_security_group.node[0].id
+}
+
 resource "aws_security_group_rule" "cluster_api" {
-  # K2 stores one CIDR per IpPermission. A single rule with multiple
-  # cidr_blocks cannot be read back, so each CIDR gets its own rule.
-  for_each = var.create ? toset(local.endpoint_public_access_cidrs) : toset([])
+  for_each = var.create ? toset(local.cluster_api_access_cidrs) : toset([])
 
   type              = "ingress"
   from_port         = var.cluster_api_port
@@ -113,7 +115,7 @@ resource "aws_security_group_rule" "node_self" {
 }
 
 resource "aws_security_group_rule" "cluster_additional" {
-  for_each = var.create && (local.create_security_group || local.provided_cluster_security_group_id != "") ? local.security_group_additional_rules : {}
+  for_each = var.create && (local.create_security_group || local.provided_cluster_security_group_id != "") ? local.security_group_additional_rule_instances : {}
 
   type                     = each.value.type
   from_port                = each.value.from_port
@@ -128,7 +130,7 @@ resource "aws_security_group_rule" "cluster_additional" {
 }
 
 resource "aws_security_group_rule" "node_additional" {
-  for_each = var.create && (var.create_node_security_group || var.node_security_group_id != "") ? var.node_security_group_additional_rules : {}
+  for_each = var.create && (var.create_node_security_group || var.node_security_group_id != "") ? local.node_security_group_additional_rule_instances : {}
 
   type                     = each.value.type
   from_port                = each.value.from_port
